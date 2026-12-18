@@ -6,6 +6,7 @@ import {
   getSessionId,
   getSessionUser,
   issueApiToken,
+  sessionSecret,
 } from '../auth.js';
 import {
   genId,
@@ -67,14 +68,35 @@ const readJson = async (c: { req: { json: <T>() => Promise<T> } }) =>
     return {} as Record<string, unknown>;
   });
 
-/** Registration is only open while the deployment has no users at all: the
- * first account bootstraps itself as admin, afterwards admins create users. */
+// The first account owns the deployment. Leave ten additional places for
+// ordinary users. Admin-created accounts also occupy places.
+const ACCOUNT_LIMIT = 1 + 10;
+const SETUP_REQUIRED = 'Sign-in is not configured. Set SESSION_SECRET in the Worker settings (32+ random characters).';
+
+// Validate the same secret used by createSession before writing any accounts.
+function sessionReady(c: Parameters<typeof sessionSecret>[0]): boolean {
+  try {
+    sessionSecret(c);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function remainingSeats(db: D1Database) {
+  const count = await db.prepare('SELECT COUNT(*) AS n FROM users').first<number>('n');
+  if (count === null) throw new Error('Unable to count accounts');
+  return Math.max(0, ACCOUNT_LIMIT - count);
+}
+
 web.get('/register/status', async (c) => {
-  const hasUsers = await c.env.DB.prepare('SELECT 1 FROM users LIMIT 1').first();
-  return c.json({ open: !hasUsers });
+  if (!sessionReady(c)) return c.json({ error: SETUP_REQUIRED }, 503);
+  const remaining = await remainingSeats(c.env.DB);
+  return c.json({ open: remaining > 0, remaining });
 });
 
 web.post('/register', async (c) => {
+  if (!sessionReady(c)) return c.json({ error: SETUP_REQUIRED }, 503);
   const registrationIp = clientIp(c.req.header('CF-Connecting-IP'), c.req.header('X-Forwarded-For'));
   const registrationAttempt = await consumeRegistrationAttempt(c.env.DB, registrationIp);
   if (!registrationAttempt.allowed) {
@@ -85,8 +107,7 @@ web.post('/register', async (c) => {
       429,
     );
   }
-  const hasUsers = await c.env.DB.prepare('SELECT 1 FROM users LIMIT 1').first();
-  if (hasUsers) {
+  if ((await remainingSeats(c.env.DB)) === 0) {
     return c.json({ error: 'Registration is disabled. Ask an admin to create your account.' }, 403);
   }
   const b = await readJson(c);
@@ -105,34 +126,38 @@ web.post('/register', async (c) => {
   const salt = randomHex(16);
   const id = genId();
   const passwordHash = await hashPassword(password, salt);
-  // First-user bootstrap only: the WHERE guard closes the race where two
-  // concurrent registrations both observe an empty users table.
-  let inserted;
+  // The count, role and capacity check share one SQLite write. The earlier
+  // check only avoids expensive password hashing when the site is already full.
+  let inserted: { is_admin: number } | null;
   try {
     inserted = await c.env.DB.prepare(
       `INSERT INTO users (id, email, password_hash, salt, is_admin, created_at)
-       SELECT ?, ?, ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM users)`,
+       SELECT ?, ?, ?, ?, CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END, ?
+       FROM users HAVING COUNT(*) < ?
+       RETURNING is_admin`,
     )
-      .bind(id, email, passwordHash, salt, Date.now())
-      .run();
+      .bind(id, email, passwordHash, salt, Date.now(), ACCOUNT_LIMIT)
+      .first<{ is_admin: number }>();
   } catch (error) {
     const duplicate = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
     if (duplicate) return c.json({ error: 'That email is already registered.' }, 409);
     throw error;
   }
-  if (!inserted.meta.changes) {
+  if (!inserted) {
     return c.json({ error: 'Registration is disabled. Ask an admin to create your account.' }, 403);
   }
+  const isAdmin = inserted.is_admin === 1;
   await createSession(c, id);
   await writeAuditEvent(
     c.env.DB,
-    { userId: id, action: 'user.register.first_admin', metadata: { email } },
+    { userId: id, action: isAdmin ? 'user.register.first_admin' : 'user.register', metadata: { email } },
     clientIp(c.req.header('CF-Connecting-IP'), c.req.header('X-Forwarded-For')),
   );
-  return c.json({ ok: true, email, isAdmin: true });
+  return c.json({ ok: true, email, isAdmin });
 });
 
 web.post('/login', async (c) => {
+  if (!sessionReady(c)) return c.json({ error: SETUP_REQUIRED }, 503);
   const b = await readJson(c);
   if (typeof b.email !== 'string' || typeof b.password !== 'string') {
     return c.json({ error: 'Invalid email or password.' }, 400);

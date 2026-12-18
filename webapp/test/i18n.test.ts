@@ -63,7 +63,9 @@ describe('server error localization', () => {
   it('maps known messages to Chinese', () => {
     setLangSilently('zh');
     expect(serverError('Invalid email or password.')).toBe('邮箱或密码错误。');
-    expect(serverError('Registration is disabled. Ask an admin to create your account.')).toContain('注册已关闭');
+    expect(serverError('Registration is disabled. Ask an admin to create your account.')).toContain('注册名额已满');
+    expect(tfOf('registrationRemaining', 10)).toBe('还剩 10 个注册名额');
+    expect(serverError('Sign-in is not configured. Set SESSION_SECRET in the Worker settings (32+ random characters).')).toContain('登录配置尚未完成');
     expect(serverError('That email is already registered.')).toContain('已被注册');
   });
 

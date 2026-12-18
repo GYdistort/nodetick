@@ -52,7 +52,7 @@ const auth = (token: string) => ({
   'Content-Type': 'application/json',
 });
 
-/** A second account, created directly (registration closes after the first). */
+/** A second account created directly for test isolation. */
 async function otherUser(): Promise<string> {
   await env.DB.prepare(
     'INSERT INTO users (id, email, password_hash, salt, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?)',

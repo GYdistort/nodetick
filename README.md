@@ -150,7 +150,7 @@ pnpm --filter worker exec wrangler secret put SESSION_SECRET
 
 **4. 打开应用**
 
-访问 `https://nodetick.<你的子域名>.workers.dev`，第一个注册的用户就是管理员。之后公开注册自动关闭，由管理员在「用户管理」页添加账号，所以部署完成后请立即注册。
+在 Worker 的运行时设置中添加至少 32 位的随机密钥 `SESSION_SECRET`，再访问 `https://nodetick.<你的子域名>.workers.dev`。请立即注册第一个账号以取得管理员权限。之后还有 10 个普通账号名额，任何知道网址的人都能注册。
 
 > [!NOTE]
 > `*.workers.dev` 在部分网络（如中国大陆）无法访问，必要时在 Cloudflare 控制台为 Worker 绑定自定义域名。
@@ -398,8 +398,8 @@ nodetick backup import ./my-backup.json   # 按 id 合并导入，不删除现�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/register/status` | 是否开放注册（还没有用户时开放） |
-| POST | `/api/register` | 注册（只有第一个用户可以注册，成为管理员） |
+| GET | `/api/register/status` | 返回是否开放注册和剩余名额。会话密钥缺失或过短时返回 503 |
+| POST | `/api/register` | 首个账号为管理员，后续注册均为普通用户。已有 11 个账号时停止公开注册 |
 | POST | `/api/login` | 登录 |
 | POST | `/api/logout` | 登出 |
 | GET | `/api/me` | 当前用户 |
@@ -432,7 +432,7 @@ OAuth（client id 为 `nodetick-cli`）：
 
 - **API 令牌**（`ntk_…`，256 位随机数）只存 SHA-256 哈希，明文只显示一次，可在网页应用中随时吊销。
 - **密码**使用 PBKDF2-SHA-256（10 万次迭代，是 Cloudflare 运行时允许的上限），每个密码有独立的 16 字节随机盐；哈希里记录了迭代次数，以后调整参数不影响已有用户。
-- **账号**：第一个注册的用户是管理员，之后公开注册关闭，新账号只能由管理员添加。
+- **账号** 公开注册上限为 11 个账号，包含首个管理员及管理员手动添加的账号。删除账号后总数低于 11 时会重新开放注册。管理员仍可手动添加账号。
 - **日历订阅链接**带 128 位随机密钥，只能读取有日期的任务；可随时重新生成，旧链接立即失效。
 - **Microsoft To Do 导入**只申请只读的 `Tasks.Read` 权限。默认登录用项目维护者注册的共享应用，但令牌不会经过维护者。Worker 只在登录时转发设备码请求，Microsoft 的访问令牌只保存在浏览器内存里，不写入数据库；网页的 CSP 为此只额外放行 `https://graph.microsoft.com`。
 - **会话 Cookie** 设置了 HttpOnly、Secure、SameSite=Lax；`/api/*` 的写请求还要求同源（校验 Origin / Referer）。OAuth 授权确认表单使用签名 CSRF 令牌。

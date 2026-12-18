@@ -150,7 +150,7 @@ When prompted, paste a random string of at least 32 characters (`openssl rand -h
 
 **4. Open the app**
 
-Visit `https://nodetick.<your-subdomain>.workers.dev`. The first user to register becomes the admin. Public registration then closes automatically and the admin adds accounts on the **User management** page, so register right after deploying.
+Set the Worker runtime secret `SESSION_SECRET` to at least 32 random characters, then visit `https://nodetick.<your-subdomain>.workers.dev`. Register immediately to claim the first account as administrator. Anyone with the URL can then sign up for one of ten regular accounts.
 
 > [!NOTE]
 > `*.workers.dev` is unreachable on some networks (mainland China, for example). If needed, add a custom domain to the Worker in the Cloudflare dashboard.
@@ -398,8 +398,8 @@ Session endpoints used by the web app, authenticated by cookie:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/register/status` | Whether registration is open (it is until the first user exists) |
-| POST | `/api/register` | Register (only the first user can register, and becomes the admin) |
+| GET | `/api/register/status` | Returns availability and remaining spots. Returns 503 if the session secret is missing or too short |
+| POST | `/api/register` | The first user becomes the administrator. Later signups are regular users. Public registration stops at 11 accounts |
 | POST | `/api/login` | Log in |
 | POST | `/api/logout` | Log out |
 | GET | `/api/me` | Current user |
@@ -432,7 +432,7 @@ OAuth (client id `nodetick-cli`):
 
 - **API tokens** (`ntk_…`, 256 random bits) are stored only as SHA-256 hashes. The plaintext is shown once, and tokens can be revoked at any time in the web app.
 - **Passwords** use PBKDF2-SHA-256 with 100,000 iterations (the maximum the Cloudflare runtime allows) and a separate 16-byte random salt per password. Each hash records its iteration count, so changing the parameters later doesn't affect existing users.
-- **Accounts**: the first user to register is the admin. Public registration then closes, and only the admin can add new accounts.
+- **Accounts** count toward the 11-account public signup limit, including the first administrator and manually created accounts. Deleting an account reopens registration if the total falls below 11. Administrators can still add accounts manually.
 - **Calendar subscription links** carry a 128-bit random secret and can only read dated tasks. Regenerate the link at any time and the old one stops working immediately.
 - **The Microsoft To Do import** only asks for the read-only `Tasks.Read` permission. Sign-in uses the maintainer's shared app by default, but tokens never reach the maintainer. The Worker only relays the device code sign-in; Microsoft's access token lives in browser memory and is never stored in the database. For this, the web app's CSP additionally allows only `https://graph.microsoft.com`.
 - **Session cookies** are HttpOnly, Secure and SameSite=Lax; write requests to `/api/*` must also be same-origin (Origin / Referer is checked). The OAuth consent form uses a signed CSRF token.

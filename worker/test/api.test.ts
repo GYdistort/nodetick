@@ -200,7 +200,9 @@ describe('auth', () => {
       SELF.fetch(`${HOST}/api/register`, json({ email: 'race-a@example.com', password: PASSWORD })),
       SELF.fetch(`${HOST}/api/register`, json({ email: 'race-b@example.com', password: PASSWORD })),
     ]);
-    expect(responses.map((response) => response.status).sort()).toEqual([200, 403]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const accounts = await Promise.all(responses.map((response) => response.json<{ isAdmin: boolean }>()));
+    expect(accounts.filter((account) => account.isAdmin)).toHaveLength(1);
     const admins = await env.DB.prepare('SELECT COUNT(*) AS count FROM users WHERE is_admin = 1').first<{ count: number }>();
     expect(admins?.count).toBe(1);
   });
@@ -347,7 +349,21 @@ describe('auth', () => {
     expect(res.status).toBe(200);
   });
 
-  it('locks registration after the first (admin) account', async () => {
+  it('reserves no accounts when the runtime secret is missing or too short', async () => {
+    for (const SESSION_SECRET of [undefined, 'short', ' '.repeat(40)]) {
+      for (const path of ['register/status', 'register', 'login']) {
+        const body = path === 'register/status' ? undefined : json({ email: EMAIL, password: PASSWORD });
+        const request = new Request(`${HOST}/api/${path}`, body);
+        const response = await worker.fetch(request, { ...env, DB: env.DB, SESSION_SECRET }, createExecutionContext());
+        expect(response.status).toBe(503);
+        expect(await response.text()).toContain('SESSION_SECRET');
+      }
+    }
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first('n')).toBe(0);
+    await bootstrap();
+  });
+
+  it('keeps ten places after the first admin and gives later signups only member access', async () => {
     // First user registers freely and becomes the admin.
     const first = await SELF.fetch(`${HOST}/api/register`, {
       ...json({ email: EMAIL, password: PASSWORD }),
@@ -356,17 +372,42 @@ describe('auth', () => {
     expect(first.status).toBe(200);
     expect(((await first.json()) as { isAdmin: boolean }).isAdmin).toBe(true);
 
-    // Afterwards registration is closed; admins create users instead.
+    const status = await SELF.fetch(`${HOST}/api/register/status`);
+    expect(await status.json()).toEqual({ open: true, remaining: 10 });
     const second = await SELF.fetch(
       `${HOST}/api/register`,
-      json({ email: 'second@example.com', password: 'longenough1' }),
+      json({ email: 'second@example.com', password: 'longenough1', admin: true, isAdmin: true }),
     );
-    expect(second.status).toBe(403);
-    expect(await second.text()).toContain('Registration is disabled');
+    expect(second.status).toBe(200);
+    expect(await second.json()).toMatchObject({ isAdmin: false });
+    const cookie = second.headers.get('set-cookie')!.split(';')[0];
+    const adminPage = await SELF.fetch(`${HOST}/api/admin/users`, { headers: { Cookie: cookie } });
+    expect(adminPage.status).toBe(403);
+    const duplicate = await SELF.fetch(`${HOST}/api/register`, json({ email: EMAIL, password: PASSWORD }));
+    expect(duplicate.status).toBe(409);
+    expect(await (await SELF.fetch(`${HOST}/api/register/status`)).json()).toEqual({ open: true, remaining: 9 });
+  });
 
-    const status = await SELF.fetch(`${HOST}/api/register/status`);
-    expect(status.status).toBe(200);
-    expect(((await status.json()) as { open: boolean }).open).toBe(false);
+  it('admits only one concurrent signup for the final seat and reopens a freed seat', async () => {
+    const { cookie } = await bootstrap();
+    for (let i = 0; i < 9; i++) {
+      await env.DB.prepare(
+        'INSERT INTO users (id, email, password_hash, salt, is_admin, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+      ).bind(`u${i}`, `member-${i}@example.com`, 'test-only', '22'.repeat(16), Date.now()).run();
+    }
+    const check = async () => (await SELF.fetch(`${HOST}/api/register/status`)).json();
+    expect(await check()).toEqual({ open: true, remaining: 1 });
+    const responses = await Promise.all(['a', 'b'].map((key) =>
+      SELF.fetch(`${HOST}/api/register`, json({ email: `last-${key}@example.com`, password: PASSWORD })),
+    ));
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 403]);
+    expect(await check()).toEqual({ open: false, remaining: 0 });
+    const refused = await SELF.fetch(`${HOST}/api/register`, json({ email: 'full@example.com', password: PASSWORD }));
+    expect(refused.status).toBe(403);
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first('n')).toBe(11);
+    const removed = await SELF.fetch(`${HOST}/api/admin/users/u1`, { method: 'DELETE', headers: { Cookie: cookie } });
+    expect(removed.status).toBe(200);
+    expect(await check()).toEqual({ open: true, remaining: 1 });
   });
 
   it('rate limits registration attempts by client IP', async () => {
@@ -380,16 +421,14 @@ describe('auth', () => {
         redirect: 'manual',
       });
       statuses.push(response.status);
-      if (i < 1) {
+      if (i < 5) {
         expect(response.status).toBe(200);
-      } else if (i < 5) {
-        expect(response.status).toBe(403);
       } else {
         expect(response.status).toBe(429);
         expect(response.headers.get('retry-after')).toBeTruthy();
       }
     }
-    expect(statuses).toEqual([200, 403, 403, 403, 403, 429]);
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
   });
 
   it('auto-creates the inbox project and accepts writes into it', async () => {
