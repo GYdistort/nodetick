@@ -1,3 +1,29 @@
+/*
+ * NodeTick, adapted from Windyskr/nodetick, 69e30a62dc19333686e348aa6332e9c278323f46.
+ * Local change: start Today in priority order across due dates.
+ *
+ * MIT License
+ *
+ * Copyright (c) 2026 NodeTick contributors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -75,6 +101,19 @@ const TITLE_KEYS = {
   trash: 'navTrash',
 } as const;
 
+// Today combines unfinished tasks due today and earlier into one priority list.
+// Other lists keep the upstream defaults, including the manual order.
+function defaultTaskSort(scope: string): SortKey {
+  return scope === 'today' ? 'priority' : 'custom';
+}
+
+function compareTodayPriority(a: Task, b: Task): number {
+  return b.priority - a.priority
+    || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+    || (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999')
+    || a.title.localeCompare(b.title);
+}
+
 export default function TasksPage() {
   const { scope = 'all' } = useParams();
   const {
@@ -92,7 +131,7 @@ export default function TasksPage() {
   } = useStore();
   const t = useT();
   const f = useTF();
-  const [sortKey, setSortKey] = useState<SortKey>('custom');
+  const [sortKey, setSortKey] = useState<SortKey>(defaultTaskSort(scope));
   const [groupKey, setGroupKey] = useState<GroupKey>('custom');
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [hideCompleted, setHideCompleted] = useState(false);
@@ -102,7 +141,7 @@ export default function TasksPage() {
     setFilters(EMPTY_TASK_FILTERS);
     setHideCompleted(false);
     setShowDetails(false);
-    setSortKey('custom');
+    setSortKey(defaultTaskSort(scope));
     setGroupKey('custom');
     clearSelection();
   }, [scope]);
@@ -127,8 +166,10 @@ export default function TasksPage() {
   const quickAddProjectId =
     project?.id ?? (scope === 'inbox' || scope === 'all' || quickAddDue ? INBOX_ID : null);
 
+  const priorityToday = scope === 'today' && sortKey === 'priority';
   const sorter = (a: Task, b: Task): number => {
-    // TickTick pins tasks to the top of the list under every sort key.
+    if (priorityToday) return compareTodayPriority(a, b);
+    // In all other views pins still come first.
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     if (sortKey === 'priority') return b.priority - a.priority || a.title.localeCompare(b.title);
     if (sortKey === 'title') return a.title.localeCompare(b.title);
@@ -142,7 +183,8 @@ export default function TasksPage() {
   const isTrash = scope === 'trash';
   const isCompleted = scope === 'completed';
   const isAbandoned = scope === 'abandoned';
-  const smartBucketed = !savedFilter && (scope === 'all' || scope === 'today' || scope === 'next7');
+  // The date sections would otherwise put every overdue item before today's high priorities.
+  const smartBucketed = !priorityToday && !savedFilter && (scope === 'all' || scope === 'today' || scope === 'next7');
 
   const scopedTasks = useMemo(() => {
     if (isTrash) return trash;
@@ -375,6 +417,7 @@ export default function TasksPage() {
           const sorted = [...visible].sort(sorter);
           return sorted.map((t2) => renderRow(t2, sorted, !!savedFilter));
         })()}
+        {priorityToday && habitSmartListsEnabled() && <SmartHabitGroup />}
         {visible.length === 0 && (
           <Empty text={scope === 'inbox' ? t('emptyInbox') : t('emptyNoTasks')} />
         )}
