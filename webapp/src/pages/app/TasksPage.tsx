@@ -1,6 +1,6 @@
 /*
  * NodeTick, adapted from Windyskr/nodetick, 69e30a62dc19333686e348aa6332e9c278323f46.
- * Local change: start Today in priority order across due dates.
+ * Local change: start Today and Inbox in priority order across due dates.
  *
  * MIT License
  *
@@ -101,13 +101,12 @@ const TITLE_KEYS = {
   trash: 'navTrash',
 } as const;
 
-// Today combines unfinished tasks due today and earlier into one priority list.
-// Other lists keep the upstream defaults, including the manual order.
+// Inbox includes undated work. All keeps its date sections and manual order.
 function defaultTaskSort(scope: string): SortKey {
-  return scope === 'today' ? 'priority' : 'custom';
+  return scope === 'today' || scope === 'inbox' ? 'priority' : 'custom';
 }
 
-function compareTodayPriority(a: Task, b: Task): number {
+function comparePriorityFirst(a: Task, b: Task): number {
   return b.priority - a.priority
     || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
     || (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999')
@@ -166,9 +165,10 @@ export default function TasksPage() {
   const quickAddProjectId =
     project?.id ?? (scope === 'inbox' || scope === 'all' || quickAddDue ? INBOX_ID : null);
 
-  const priorityToday = scope === 'today' && sortKey === 'priority';
+  const priorityFirst = sortKey === 'priority' && defaultTaskSort(scope) === 'priority';
+  const priorityToday = scope === 'today' && priorityFirst;
   const sorter = (a: Task, b: Task): number => {
-    if (priorityToday) return compareTodayPriority(a, b);
+    if (priorityFirst) return comparePriorityFirst(a, b);
     // In all other views pins still come first.
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     if (sortKey === 'priority') return b.priority - a.priority || a.title.localeCompare(b.title);
